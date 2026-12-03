@@ -103,9 +103,12 @@ def test_csv_is_same_source_as_json(records):
         assert json.loads(row["options"]) == record["options"]
 
 
-def test_each_card_is_attached_to_a_scenario_question(records):
+def test_every_review_question_has_a_card(records):
     index = {r["question_id"]: r for r in records}
-    assert len(CARDS) >= 6
+    review = [r for r in records if r["knowledge_point"] == "匹配候选复核"]
+    assert len(review) >= 6
+    assert len(CARDS) == len(review)
+    assert {c["question_id"] for c in CARDS} == {r["question_id"] for r in review}
     for card in CARDS:
         path = os.path.join(ROOT, "cards", card["card_id"] + ".json")
         assert os.path.isfile(path)
@@ -117,7 +120,8 @@ def test_each_card_is_attached_to_a_scenario_question(records):
         assert saved["risk_notes"]
 
         record = index[saved["question_id"]]
-        assert record["type"] == "情景"
+        assert record["knowledge_point"] == "匹配候选复核"
+        assert saved["card_id"] in record["stem"]
         assert saved["candidate"] in record["stem"]
         assert str(saved["match_score"]) in record["stem"]
         for reason in saved["match_reasons"]:
@@ -125,10 +129,21 @@ def test_each_card_is_attached_to_a_scenario_question(records):
         for note in saved["risk_notes"]:
             assert note.rstrip("。") in record["stem"]
 
-        chosen = record["options"]["ABCD".index(record["answer"])]
-        body = re.sub(r"^[A-D][.、]\s*", "", chosen)
-        assert body.startswith(saved["review_decision"])
-        assert saved["review_decision"] in record["explanation"]
+        decision = saved["review_decision"]
+        assert decision in record["explanation"]
+        if record["type"] in ("单选", "情景"):
+            chosen = record["options"]["ABCD".index(record["answer"])]
+            body = re.sub(r"^[A-D][.、]\s*", "", chosen)
+            assert body.startswith(decision)
+        elif record["type"] == "多选":
+            bodies = [
+                re.sub(r"^[A-F][.、]\s*", "", record["options"]["ABCDEF".index(ch)])
+                for ch in record["answer"]
+            ]
+            assert any(body.startswith(decision) for body in bodies)
+        else:
+            assert record["type"] == "判断"
+            assert record["answer"] == ("正确" if decision == "采纳" else "错误")
 
 
 def test_short_answer_cases(records):

@@ -88,10 +88,24 @@ def check_ac1(records):
 def check_ac2(records):
     index = records_by_id(records)
     cards = load_cards()
-    if len(cards) < 6:
-        raise AssertionError("匹配结果卡片应不少于 6 张，实际 " + str(len(cards)))
+    match_records = [r for r in records if r["knowledge_point"] == "匹配候选复核"]
+    if len(match_records) < 6:
+        raise AssertionError("匹配复核类题目应不少于 6 道，实际 " + str(len(match_records)))
+    if len(cards) != len(match_records):
+        raise AssertionError(
+            "卡片数应等于匹配复核类题目数：卡片 "
+            + str(len(cards))
+            + " 张，题目 "
+            + str(len(match_records))
+            + " 道"
+        )
+    card_qids = [card.get("question_id") for card in cards]
+    if len(set(card_qids)) != len(card_qids):
+        raise AssertionError("存在多张卡片指向同一题号")
+    if set(card_qids) != set(r["question_id"] for r in match_records):
+        raise AssertionError("卡片题号集合与匹配复核类题目集合不一致")
 
-    used_questions = set()
+    type_counts = {}
     for card in cards:
         cid = card.get("card_id")
         for field in ("candidate", "match_score", "match_reasons", "risk_notes", "review_decision"):
@@ -117,9 +131,11 @@ def check_ac2(records):
         record = index.get(qid)
         if record is None:
             raise AssertionError(cid + " 指向的题号不存在：" + str(qid))
-        if record["type"] != "情景":
-            raise AssertionError(qid + " 应为情景题")
+        if record["knowledge_point"] != "匹配候选复核":
+            raise AssertionError(qid + " 应属于匹配候选复核知识点")
         stem = record["stem"]
+        if cid not in stem:
+            raise AssertionError(qid + " 题干未标注卡片编号 " + cid)
         if card["candidate"] not in stem:
             raise AssertionError(qid + " 题干未包含卡片候选企业")
         if str(score) not in stem:
@@ -130,30 +146,52 @@ def check_ac2(records):
         for note in card["risk_notes"]:
             if note.rstrip("。") not in stem:
                 raise AssertionError(qid + " 题干与卡片风险提示不一致")
-        if not stem.strip().endswith("？"):
-            raise AssertionError(qid + " 情景题干缺少设问")
+        tail = stem.strip()
+        if not (tail.endswith("？") or tail.endswith("？（多选）")):
+            raise AssertionError(qid + " 题干缺少设问")
 
+        decision = card["review_decision"]
+        if decision not in record["explanation"]:
+            raise AssertionError(qid + " 解析未说明标准处置 " + decision)
         answer = record["answer"]
-        if answer not in LETTERS[: len(record["options"])]:
-            raise AssertionError(qid + " 答案字母越界：" + answer)
-        chosen = option_body(record["options"][LETTERS.index(answer)])
-        if not chosen.startswith(card["review_decision"]):
-            raise AssertionError(
-                qid + " 正确答案未体现卡片标准处置 " + card["review_decision"] + "：" + chosen
-            )
-        if card["review_decision"] not in record["explanation"]:
-            raise AssertionError(qid + " 解析未说明标准处置 " + card["review_decision"])
-        used_questions.add(qid)
+        options = record["options"]
+        if record["type"] in ("单选", "情景"):
+            if answer not in LETTERS[: len(options)]:
+                raise AssertionError(qid + " 答案字母越界：" + answer)
+            chosen = option_body(options[LETTERS.index(answer)])
+            if not chosen.startswith(decision):
+                raise AssertionError(
+                    qid + " 正确答案未体现卡片标准处置 " + decision + "：" + chosen
+                )
+        elif record["type"] == "多选":
+            if len(answer) < 2 or list(answer) != sorted(set(answer)):
+                raise AssertionError(qid + " 多选答案应为升序不重复字母")
+            if any(ch not in LETTERS[: len(options)] for ch in answer):
+                raise AssertionError(qid + " 多选答案越界")
+            bodies = [option_body(options[LETTERS.index(ch)]) for ch in answer]
+            if not any(body.startswith(decision) for body in bodies):
+                raise AssertionError(qid + " 正确选项中未体现卡片标准处置 " + decision)
+        elif record["type"] == "判断":
+            expected = "正确" if decision == "采纳" else "错误"
+            if answer != expected:
+                raise AssertionError(
+                    qid + " 判断题答案与卡片标准处置 " + decision + " 不一致：" + answer
+                )
+        else:
+            raise AssertionError(qid + " 卡片题不应为 " + record["type"])
+        type_counts[record["type"]] = type_counts.get(record["type"], 0) + 1
 
-    review_count = sum(1 for r in records if r["knowledge_point"] == "匹配候选复核")
-    if review_count < 6:
-        raise AssertionError("匹配复核类题目应不少于 6 道，实际 " + str(review_count))
+    breakdown = "、".join(
+        kind + " " + str(type_counts[kind]) for kind in TYPE_ORDER if kind in type_counts
+    )
     return (
         "匹配复核类题目 "
-        + str(review_count)
-        + " 道（全部为情景题）；卡片 "
+        + str(len(match_records))
+        + " 道（"
+        + breakdown
+        + "）与卡片 "
         + str(len(cards))
-        + " 张，均含候选企业、匹配分、3 条理由、风险提示，题干与卡片逐字段一致"
+        + " 张按题号一对一：每题题干均含卡片编号、候选企业、0 至 100 匹配分、3 条理由与风险提示，答案与解析与卡片标准处置一致"
     )
 
 
@@ -382,10 +420,11 @@ def check_ac7(records):
     emails = re.findall(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+", text)
     if emails:
         raise AssertionError("出现疑似邮箱：" + str(emails[:3]))
-    if len(files) != 11:
-        raise AssertionError("产物数量应为 11 个，实际 " + str(len(files)))
+    if len(files) != 15:
+        raise AssertionError("产物数量应为 15 个，实际 " + str(len(files)))
     return (
-        "16 个虚构实体均带「（虚构）」后缀；真实企业名黑名单 0 命中；残留公司名 0 处；手机号、IP、邮箱 0 命中"
+        str(len(FICTIONAL_ENTITIES))
+        + " 个虚构实体均带「（虚构）」后缀；真实企业名黑名单 0 命中；残留公司名 0 处、手机号与 IP 与邮箱 0 命中"
     )
 
 
@@ -414,7 +453,8 @@ def check_ac8(records):
         )
     total_chars = sum(len(text) for text in first.values())
     return (
-        "11 个产物由 scripts/generate.py 重新生成后逐字节一致（合计 "
+        str(len(first))
+        + " 个产物由 scripts/generate.py 重新生成后逐字节一致（合计 "
         + str(total_chars)
         + " 字符），两次生成结果相同"
     )

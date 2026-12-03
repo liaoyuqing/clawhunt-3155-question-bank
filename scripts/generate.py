@@ -89,19 +89,22 @@ def render_scoring_explanation(case):
 def build_records():
     records = []
     for item in QUESTIONS:
-        if item["type"] == "情景":
-            if item.get("card_id"):
-                card = CARD_INDEX[item["card_id"]]
-                stem = (
-                    item["intro"]
-                    + "\n\n"
-                    + render_card_block(card)
-                    + "\n\n"
-                    + item["ask"]
-                )
-            else:
-                stem = item["intro"] + "\n\n" + item["ask"]
-            record = {
+        if item.get("card_id"):
+            # 带卡片的题目一律由卡片数据渲染题干，单选/多选/判断/情景共用同一套渲染逻辑。
+            card = CARD_INDEX[item["card_id"]]
+            stem = (
+                item["intro"]
+                + "\n\n"
+                + render_card_block(card)
+                + "\n\n"
+                + item["ask"]
+            )
+        elif item["type"] == "情景":
+            stem = item["intro"] + "\n\n" + item["ask"]
+        else:
+            stem = item["stem"]
+        records.append(
+            {
                 "question_id": item["question_id"],
                 "type": item["type"],
                 "stem": stem,
@@ -111,18 +114,7 @@ def build_records():
                 "knowledge_point": item["knowledge_point"],
                 "difficulty": item["difficulty"],
             }
-        else:
-            record = {
-                "question_id": item["question_id"],
-                "type": item["type"],
-                "stem": item["stem"],
-                "options": list(item["options"]),
-                "answer": item["answer"],
-                "explanation": item["explanation"],
-                "knowledge_point": item["knowledge_point"],
-                "difficulty": item["difficulty"],
-            }
-        records.append(record)
+        )
 
     for qid in sorted(SHORT_CASES):
         case = SHORT_CASES[qid]
